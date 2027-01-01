@@ -1,4 +1,4 @@
 SDK_REPO=Open-Makers/popgun-unity-sdk
-SDK_VERSION=v0.28.0
-SDK_ZIP=popgun-unity-sdk-v0.28.0.zip
-SDK_SHA256=c9ecb83d7e077b1c60ed1dffe30f83c5fcee99c060375970a03ffca810d3f049
+SDK_VERSION=v0.28.1
+SDK_ZIP=popgun-unity-sdk-v0.28.1.zip
+SDK_SHA256=219ca72111d00b1b1eff22b0123b39710b8b8eead5f401ea2700c726a6b70d52
