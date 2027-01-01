@@ -19,3 +19,8 @@ Prebuilt packages for macOS, Windows, and Linux are published on [GitHub Release
 ## License
 
 Source code is licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+
+## Notes
+
+- Maps are downloaded from the server over FastDL after Welcome.
+- Carriers are not yet rendered in the Unity demo.
