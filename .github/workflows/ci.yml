@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Hygiene, Manifest & SDK Verification
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Lint scripts & run hygiene check
+        run: |
+          shellcheck scripts/install-sdk.sh scripts/check-hygiene.sh
+          ./scripts/check-hygiene.sh
+
+      - name: Validate Unity package manifest JSON
+        run: python3 -c "import json; d = json.load(open('Packages/manifest.json')); assert d['dependencies']['com.popgun.sdk'] == 'file:com.popgun.sdk'"
+
+      - name: Verify pinned PopGun Unity SDK download & SHA-256
+        run: |
+          ./scripts/install-sdk.sh
+          test -f Packages/com.popgun.sdk/package.json
