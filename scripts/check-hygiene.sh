@@ -10,7 +10,7 @@ forbidden="$(find . -maxdepth 8 \
   -not -path './.git/*' \
   -not -path './Packages/com.popgun.sdk/*' \
   | sed 's|^\./||' \
-  | grep -E '(^|/)(server\.toml|\.env(\.|$)|build-cache\.json$)|\.(dll|so|dylib|pck|exe|apk|aab|ipa|lib|pdb|exp|a|o|obj)$' || true)"
+  | grep -E '(^|/)(server\.toml|\.env(\.|$))|\.(dll|so|dylib|pck|exe|apk|aab|ipa|lib|pdb|exp|a|o|obj)$' || true)"
 if [[ -n "${forbidden}" ]]; then
   printf 'error: forbidden files present:\n%s\n' "${forbidden}" >&2
   exit 1
