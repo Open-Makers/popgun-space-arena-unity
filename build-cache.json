@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "engine": "unity",
+  "unity_version": "6000.7.1f1-arm64",
+  "release_tag": "build-cache",
+  "source_tree_sha256": "88f5ec20d2e681bbea6d42f0fb1170902b9c4f31691498e35008a580013bac53",
+  "built_at_utc": "2027-01-02T12:42:43Z",
+  "platforms": {
+    "macos": {
+      "asset_name": "popgun-arena-unity-raw-macos.zip",
+      "raw_zip_sha256": "311359873d89a93dc1784f2a4042cda8a537adcf1f395ed6e2697edb2f60786b"
+    },
+    "windows": {
+      "asset_name": "popgun-arena-unity-raw-windows.zip",
+      "raw_zip_sha256": "5af15ec4b03eb75d7a6e26221f4858c5d2599e38127ee824d85fa3ee76d9c6c6"
+    },
+    "linux": {
+      "asset_name": "popgun-arena-unity-raw-linux.zip",
+      "raw_zip_sha256": "9dade974494b0e00b9f623b775405ec5fea1588353f94e947fc5dee46ddf8d49"
+    }
+  }
+}
