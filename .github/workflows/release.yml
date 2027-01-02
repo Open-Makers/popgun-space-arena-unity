@@ -1,0 +1,349 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.28.2)'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-cache:
+    name: Verify Tag & Build Cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag, main ancestry & build-cache.json
+        id: validate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+          else
+            tag="${REF_NAME}"
+          fi
+
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf '::error::Invalid release tag "%s" (expected vX.Y.Z)\n' "${tag}" >&2
+            exit 1
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            printf '::error::Tag %s does not exist in repository\n' "${tag}" >&2
+            exit 1
+          fi
+
+          git checkout --quiet "refs/tags/${tag}"
+
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            printf '::error::Tag %s commit is not an ancestor of origin/main\n' "${tag}" >&2
+            exit 1
+          fi
+
+          if [[ ! -f build-cache.json ]]; then
+            printf '::error::Missing build-cache.json; run ./scripts/build-raw.sh and commit build-cache.json first.\n' >&2
+            exit 1
+          fi
+
+          cached_sha="$(jq -er '.source_tree_sha256' build-cache.json)"
+          actual_sha="$(./scripts/source-tree-sha.sh)"
+          if [[ "${cached_sha}" != "${actual_sha}" ]]; then
+            printf '::error::build-cache.json source_tree_sha256 mismatch!\n  HEAD:  %s\n  cache: %s\nRun ./scripts/build-raw.sh and commit build-cache.json.\n' \
+              "${actual_sha}" "${cached_sha}" >&2
+            exit 1
+          fi
+
+          printf 'tag=%s\n' "${tag}" >> "${GITHUB_OUTPUT}"
+
+  package-win-linux:
+    name: Package Windows & Linux
+    needs: verify-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-cache.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install packaging tools (NSIS, nfpm, appimagetool)
+        run: |
+          set -euo pipefail
+          sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq nsis unzip curl jq
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+
+          curl -fsSL -o "${tmp_dir}/nfpm.deb" \
+            "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_amd64.deb"
+          printf '%s  %s\n' 'e0bdebb4da741c4aa36a807543769fef350f0c9c444e4838b57477162af75456' "${tmp_dir}/nfpm.deb" | sha256sum -c -
+          sudo dpkg -i "${tmp_dir}/nfpm.deb"
+
+          curl -fsSL -o "${tmp_dir}/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          printf '%s  %s\n' 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0' "${tmp_dir}/appimagetool" | sha256sum -c -
+          sudo install -m 0755 "${tmp_dir}/appimagetool" /usr/local/bin/appimagetool
+
+      - name: Download cached raw builds, inject version & SDK plugins, smoke-test & package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ./scripts/install-sdk.sh
+
+          cache_tag="$(jq -er '.release_tag' build-cache.json)"
+          expected_tree_sha="$(jq -er '.source_tree_sha256' build-cache.json)"
+          win_asset="$(jq -er '.platforms.windows.asset_name' build-cache.json)"
+          win_sha="$(jq -er '.platforms.windows.raw_zip_sha256' build-cache.json)"
+          linux_asset="$(jq -er '.platforms.linux.asset_name' build-cache.json)"
+          linux_sha="$(jq -er '.platforms.linux.raw_zip_sha256' build-cache.json)"
+
+          mkdir -p cache-dl stage/windows stage/linux dist
+
+          gh release download "${cache_tag}" --repo "${REPO}" --pattern "${win_asset}" --dir cache-dl --clobber
+          gh release download "${cache_tag}" --repo "${REPO}" --pattern "${linux_asset}" --dir cache-dl --clobber
+
+          printf '%s  %s\n' "${win_sha}" "cache-dl/${win_asset}" | sha256sum -c -
+          printf '%s  %s\n' "${linux_sha}" "cache-dl/${linux_asset}" | sha256sum -c -
+
+          unzip -q -o "cache-dl/${win_asset}" -d stage/windows
+          unzip -q -o "cache-dl/${linux_asset}" -d stage/linux
+
+          for plat in windows linux; do
+            sha_file="stage/${plat}/.popgun-source-tree-sha"
+            if [[ ! -f "${sha_file}" || "$(tr -d '[:space:]' < "${sha_file}")" != "${expected_tree_sha}" ]]; then
+              printf '::error::Cached %s .popgun-source-tree-sha mismatch\n' "${plat}" >&2
+              exit 1
+            fi
+            rm -f "${sha_file}"
+          done
+
+          # Refresh native plugins from pinned SDK
+          win_dll="$(find Packages/com.popgun.sdk -name 'popgun_unity.dll' -type f | head -n 1)"
+          linux_so="$(find Packages/com.popgun.sdk -name 'libpopgun_unity.so' -type f | head -n 1)"
+          if [[ -n "${win_dll}" ]]; then
+            target_win_dll="$(find stage/windows -name 'popgun_unity.dll' -type f | head -n 1)"
+            [[ -n "${target_win_dll}" ]] && cp -f "${win_dll}" "${target_win_dll}"
+          fi
+          if [[ -n "${linux_so}" ]]; then
+            target_linux_so="$(find stage/linux -name 'libpopgun_unity.so' -type f | head -n 1)"
+            [[ -n "${target_linux_so}" ]] && cp -f "${linux_so}" "${target_linux_so}"
+          fi
+
+          # Inject sidecar version.txt read by SpaceArenaHud with Application.version fallback
+          mkdir -p "stage/windows/PopGun Arena Unity_Data/StreamingAssets"
+          printf '%s\n' "${TAG}" > "stage/windows/PopGun Arena Unity_Data/StreamingAssets/version.txt"
+
+          mkdir -p "stage/linux/popgun-arena-unity_Data/StreamingAssets"
+          printf '%s\n' "${TAG}" > "stage/linux/popgun-arena-unity_Data/StreamingAssets/version.txt"
+
+          # Headless Linux smoke test
+          chmod 0755 stage/linux/popgun-arena-unity
+          sym_dir="$(mktemp -d)"
+          smoke_log="$(mktemp)"
+          trap 'rm -rf "${sym_dir}" "${smoke_log}"' EXIT
+          ln -s "${PWD}/stage/linux/popgun-arena-unity" "${sym_dir}/popgun-arena-unity"
+          rc=0
+          timeout 15s "${sym_dir}/popgun-arena-unity" -batchmode -nographics -logFile "${smoke_log}" -- --server=127.0.0.1:19999 || rc=$?
+          if [[ "${rc}" -ne 0 && "${rc}" -ne 124 ]]; then
+            printf '::error::Linux headless smoke test failed (exit %d)\n' "${rc}" >&2
+            tail -n 60 "${smoke_log}" >&2 || true
+            exit 1
+          fi
+          rm -rf "${sym_dir}" "${smoke_log}"
+          trap - EXIT
+
+          ./packaging/windows/build-installer.sh \
+            --payload-dir stage/windows \
+            --version "${TAG}" \
+            --product-name "PopGun Arena Unity" \
+            --exe-name "PopGun Arena Unity.exe" \
+            --uninstall-key "PopGunArenaUnity" \
+            --url-scheme "popgun-unity" \
+            --welcome-note "(standalone Unity 6 game client — no Unity installation required)" \
+            --out "dist/popgun-arena-unity-${TAG}-windows-setup.exe"
+
+          ./packaging/linux/build-linux-packages.sh \
+            --payload-dir stage/linux \
+            --icon Assets/Branding/AppIcon.png \
+            --version "${TAG}" \
+            --slug "popgun-arena-unity" \
+            --app-name "PopGun Arena Unity" \
+            --url-scheme "popgun-unity" \
+            --homepage "https://github.com/${REPO}" \
+            --description "PopGun Arena Unity - standalone Unity 6 Space Shooter client for PopGun Engine" \
+            --out-dir dist
+
+          dpkg-deb -c "dist/popgun-arena-unity-${TAG}-linux-amd64.deb" | grep -c globalgamemanagers >/dev/null
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: assets-win-linux
+          path: dist/*
+          if-no-files-found: error
+
+  package-macos:
+    name: Package macOS (.dmg & .zip)
+    needs: verify-cache
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-cache.outputs.tag }}
+          persist-credentials: false
+
+      - name: Download cached macOS raw build, inject version & SDK plugin, package DMG + ZIP
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ./scripts/install-sdk.sh
+
+          cache_tag="$(jq -er '.release_tag' build-cache.json)"
+          expected_tree_sha="$(jq -er '.source_tree_sha256' build-cache.json)"
+          mac_asset="$(jq -er '.platforms.macos.asset_name' build-cache.json)"
+          mac_sha="$(jq -er '.platforms.macos.raw_zip_sha256' build-cache.json)"
+
+          mkdir -p cache-dl/unpack dist
+          gh release download "${cache_tag}" --repo "${REPO}" --pattern "${mac_asset}" --dir cache-dl --clobber
+
+          actual_zip_sha="$(shasum -a 256 "cache-dl/${mac_asset}" | awk '{print $1}')"
+          if [[ "${actual_zip_sha}" != "${mac_sha}" ]]; then
+            printf '::error::Downloaded %s sha256 mismatch (expected %s, got %s)\n' "${mac_asset}" "${mac_sha}" "${actual_zip_sha}" >&2
+            exit 1
+          fi
+
+          ditto -x -k "cache-dl/${mac_asset}" cache-dl/unpack
+          app_bundle="$(find cache-dl/unpack -maxdepth 2 -type d -name '*.app' | head -n 1)"
+          if [[ -z "${app_bundle}" ]]; then
+            printf '::error::No .app bundle found inside %s\n' "${mac_asset}" >&2
+            exit 1
+          fi
+
+          sha_file="${app_bundle}/Contents/Resources/.popgun-source-tree-sha"
+          if [[ ! -f "${sha_file}" || "$(tr -d '[:space:]' < "${sha_file}")" != "${expected_tree_sha}" ]]; then
+            printf '::error::Cached macOS .popgun-source-tree-sha mismatch\n' >&2
+            exit 1
+          fi
+          rm -f "${sha_file}"
+
+          # Refresh universal dylib from pinned SDK
+          mac_dylib="$(find Packages/com.popgun.sdk -name 'libpopgun_unity.dylib' -type f | head -n 1)"
+          if [[ -n "${mac_dylib}" ]]; then
+            target_dylib="$(find "${app_bundle}/Contents" -name 'libpopgun_unity.dylib' -type f | head -n 1)"
+            if [[ -n "${target_dylib}" ]]; then
+              cp -f "${mac_dylib}" "${target_dylib}"
+              injected_archs=" $(lipo -archs "${target_dylib}") "
+              if [[ "${injected_archs}" != *" x86_64 "* || "${injected_archs}" != *" arm64 "* ]]; then
+                printf '::error::Injected libpopgun_unity.dylib is not universal:%s\n' "${injected_archs}" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          # Inject sidecar version.txt
+          mkdir -p "${app_bundle}/Contents/Resources/Data/StreamingAssets"
+          printf '%s\n' "${TAG}" > "${app_bundle}/Contents/Resources/Data/StreamingAssets/version.txt"
+
+          ditto -c -k --sequesterRsrc --keepParent "${app_bundle}" cache-dl/injected.zip
+
+          ./packaging/macos/build-dmg.sh \
+            --app-zip cache-dl/injected.zip \
+            --version "${TAG}" \
+            --app-name "PopGun Arena Unity" \
+            --bundle-id "gg.maxc.popgun.arena.unity" \
+            --url-scheme "popgun-unity" \
+            --no-launcher-wrap \
+            --out-dmg "dist/popgun-arena-unity-${TAG}-macos.dmg" \
+            --out-zip "dist/popgun-arena-unity-${TAG}-macos.zip"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: assets-macos
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release & Attest Provenance
+    needs: [verify-cache, package-win-linux, package-macos]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            is_draft="$(gh release view "${TAG}" --repo "${REPO}" --json isDraft --jq '.isDraft')"
+            if [[ "${is_draft}" != "true" ]]; then
+              printf 'error: release %s is already published; refusing to overwrite assets\n' "${TAG}" >&2
+              exit 1
+            fi
+            gh release upload "${TAG}" --repo "${REPO}" --clobber -- *
+          else
+            gh release create "${TAG}" \
+              --repo "${REPO}" \
+              --draft \
+              --title "PopGun Space Arena Unity ${TAG}" \
+              --notes "Standalone Unity 6 client release ${TAG} for macOS, Windows, and Linux. Verify downloads with \`SHA256SUMS.txt\`." \
+              -- *
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "${TAG}" --repo "${REPO}" --draft=false

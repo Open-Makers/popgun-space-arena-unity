@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using Popgun.Sdk;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -49,6 +50,7 @@ namespace Popgun.SpaceArena
         private bool _connecting;
         private bool _wasClientConnected;
         private string _errorBanner = string.Empty;
+        private string _displayVersion = string.Empty;
         private Vector2 _menuScroll;
         private int _openDropdownId;
 
@@ -103,6 +105,33 @@ namespace Popgun.SpaceArena
         public bool IsMenuOpen => _menuOpen;
         public bool IsTelemetryVisible => _showTelemetry;
 
+        private static string ResolveDisplayVersion()
+        {
+            string sidecar = Path.Combine(Application.streamingAssetsPath, "version.txt");
+            try
+            {
+                if (File.Exists(sidecar))
+                {
+                    string text = File.ReadAllText(sidecar).Trim();
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        return text.StartsWith("v") ? text : $"v{text}";
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to Application.version if sidecar cannot be read.
+            }
+
+            string appVer = (Application.version ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(appVer))
+            {
+                return string.Empty;
+            }
+            return appVer.StartsWith("v") ? appVer : $"v{appVer}";
+        }
+
         private float Vw => Screen.width / _uiScale;
         private float Vh => Screen.height / _uiScale;
 
@@ -147,6 +176,7 @@ namespace Popgun.SpaceArena
         public void Initialize(SpaceArenaGame game)
         {
             _game = game;
+            _displayVersion = ResolveDisplayVersion();
             _serverAddr = PlayerPrefs.GetString("SpaceArena.ServerAddr", _serverAddr);
             _playerName = PlayerPrefs.GetString("SpaceArena.PlayerName", _playerName);
             _botsEnabled = PlayerPrefs.GetInt("SpaceArena.BotsEnabled", 1) != 0;
@@ -1540,7 +1570,10 @@ namespace Popgun.SpaceArena
 
             // Header
             GUILayout.BeginArea(SRect(innerX, box.y + 18f, innerW, headerH));
-            GUILayout.Label("POPGUN MULTIPLAYER DEMO", _titleStyle, GUILayout.Height(SVal(32f)));
+            string menuTitle = string.IsNullOrEmpty(_displayVersion)
+                ? "POPGUN MULTIPLAYER DEMO"
+                : $"POPGUN MULTIPLAYER DEMO  {_displayVersion}";
+            GUILayout.Label(menuTitle, _titleStyle, GUILayout.Height(SVal(32f)));
             if (!string.IsNullOrEmpty(_errorBanner))
             {
                 GUILayout.Space(SVal(2f));
