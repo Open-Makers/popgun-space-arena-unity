@@ -1,9 +1,9 @@
 {
   "dependencies": {
     "com.popgun.sdk": {
-      "version": "file:../../Packages/com.popgun.sdk",
+      "version": "file:com.popgun.sdk",
       "depth": 0,
-      "source": "local",
+      "source": "embedded",
       "dependencies": {}
     },
     "com.unity.burst": {
